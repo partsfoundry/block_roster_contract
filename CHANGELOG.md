@@ -3,7 +3,7 @@
 Dates are UTC. One line per release, what changed and why, so a reader of the diff has the
 sentence beside it.
 
-## Unreleased
+## 0.1.0-pre.4
 
 - The writer now clears bytes past the last entry, so a reused buffer holds no stale entries:
   `write` sets every byte from the end of its last entry to the end of the page to zero. The proof

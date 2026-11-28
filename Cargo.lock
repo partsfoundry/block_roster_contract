@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "block_roster_contract"
-version = "0.1.0-pre.3"
+version = "0.1.0-pre.4"
