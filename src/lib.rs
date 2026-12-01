@@ -161,23 +161,21 @@ pub const fn entry_capacity(page_bytes: usize) -> usize {
 /// Lay a roster into `page`, never panicking. Every byte past the last entry, to the end of
 /// `page`, is set to zero, so a reused buffer that held a longer list keeps none of its entries.
 ///
-/// The count and capacity words are `u32`, so a page with room for more than `u32::MAX` entries
-/// records a capacity of `u32::MAX` and takes at most that many devices.
+/// A page with room for more than `u32::MAX` entries records a capacity of `u32::MAX`.
 ///
-/// One writer calls this, once, before any program can see the page (see the crate header). It is
-/// a `const fn`, so a build can lay out a page it embeds.
+/// One writer calls this, once, before any program can see the page (see the crate header).
 ///
 /// # Errors
 ///
-/// [`TooManyDevices`], with `page` left untouched, when `page` is shorter than [`HEADER_BYTES`] (it
-/// holds no roster at all, not even an empty one), or when `devices` holds more entries than
-/// [`entry_capacity`] gives for the page's length.
+/// [`WriteError::PageShorterThanHeader`] when `page` is shorter than [`HEADER_BYTES`], and
+/// [`WriteError::TooManyDevices`] when `devices` holds more entries than the capacity word the page
+/// would carry: [`entry_capacity`] for the page's length, or `u32::MAX` past that. Either refusal
+/// leaves `page` untouched.
 ///
 /// # Examples
 ///
 /// ```
-/// # use block_roster_contract::{Device, Roster, TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS};
-/// # use block_roster_contract::{TRANSPORT_VIRTIO_MEMORY_MAPPED_IO, TRANSPORT_VIRTIO_PCI};
+/// # use block_roster_contract::*;
 /// # fn main() -> Result<(), Box<dyn core::error::Error>> {
 /// let mut page = [0u8; 4096];
 /// let devices = [
@@ -193,14 +191,15 @@ pub const fn entry_capacity(page_bytes: usize) -> usize {
 ///
 /// // A page with room for one device refuses three, and keeps what it held.
 /// let mut small = [0u8; 24];
-/// assert!(block_roster_contract::write(&mut small, &devices).is_err());
+/// let refusal = block_roster_contract::write(&mut small, &devices);
+/// assert!(matches!(refusal, Err(WriteError::TooManyDevices { count: 3, capacity: 1, .. })));
 /// assert_eq!(small, [0u8; 24]);
 /// # Ok(())
 /// # }
 /// ```
-pub const fn write(page: &mut [u8], devices: &[Device]) -> Result<(), TooManyDevices> {
+pub const fn write(page: &mut [u8], devices: &[Device]) -> Result<(), WriteError> {
     if page.len() < HEADER_BYTES {
-        return Err(TooManyDevices);
+        return Err(WriteError::PageShorterThanHeader);
     }
     let room = entry_capacity(page.len());
     let capacity = if fits(u32::MAX, room) {
@@ -210,7 +209,10 @@ pub const fn write(page: &mut [u8], devices: &[Device]) -> Result<(), TooManyDev
         room as u32
     };
     if !fits_count(devices.len(), capacity) {
-        return Err(TooManyDevices);
+        return Err(WriteError::TooManyDevices {
+            count: devices.len(),
+            capacity,
+        });
     }
     // `devices.len()` is at most `capacity`, a `u32`, so the conversion keeps every bit.
     let count = devices.len() as u32;
@@ -255,20 +257,40 @@ const fn word(page: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([page[at], page[at + 1], page[at + 2], page[at + 3]])
 }
 
-/// More devices than the page has room for, which includes a page too short for the header: it has
-/// room for no device, not even for the count of zero. The writer treats this as a wiring bug
-/// rather than a runtime condition: a machine with more disks than a page can name is a machine
-/// this design has to be told about.
+/// Why [`write()`] refused a page. Each variant is its own cause. The writer treats either as a
+/// wiring bug rather than a runtime condition: a machine with more disks than a page can name is a
+/// machine this design has to be told about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TooManyDevices;
+#[non_exhaustive]
+pub enum WriteError {
+    /// The page is shorter than [`HEADER_BYTES`], so it holds no roster at all, not even one with
+    /// a count of zero.
+    PageShorterThanHeader,
+    /// The page holds the header but not `count` entries: the capacity word it would carry is
+    /// `capacity`, the room [`entry_capacity`] gives for its length, or `u32::MAX` past that.
+    #[non_exhaustive]
+    TooManyDevices {
+        /// How many devices the caller passed.
+        count: usize,
+        /// How many entries the page has room for.
+        capacity: u32,
+    },
+}
 
-impl core::fmt::Display for TooManyDevices {
+impl core::fmt::Display for WriteError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("the page has no room for the roster header and these devices")
+        match self {
+            WriteError::PageShorterThanHeader => {
+                f.write_str("the page is shorter than the roster header")
+            }
+            WriteError::TooManyDevices { count, capacity } => {
+                write!(f, "the page has room for {capacity} of the {count} devices")
+            }
+        }
     }
 }
 
-impl core::error::Error for TooManyDevices {}
+impl core::error::Error for WriteError {}
 
 /// Why [`Roster::read`] refused a page. Each refusal points at a different fault, so a reader can
 /// report which one it met without parsing the page itself.
@@ -649,9 +671,22 @@ mod tests {
             }
         }
         let mut message = [0u8; 128];
-        assert!(render(&TooManyDevices, &mut message) > 0);
+        let length = render(&WriteError::PageShorterThanHeader, &mut message);
+        assert_eq!(
+            &message[..length],
+            b"the page is shorter than the roster header"
+        );
+        let too_many = WriteError::TooManyDevices {
+            count: 4,
+            capacity: 1,
+        };
+        let length = render(&too_many, &mut message);
+        assert_eq!(
+            &message[..length],
+            b"the page has room for 1 of the 4 devices"
+        );
         fn is_error<E: core::error::Error>(_: &E) {}
-        is_error(&TooManyDevices);
+        is_error(&too_many);
         is_error(&ReadError::TooShort);
     }
 
@@ -728,7 +763,13 @@ mod tests {
     #[test]
     fn a_page_too_small_for_its_devices_is_refused_at_write() {
         let mut page = [0u8; HEADER_BYTES + ENTRY_BYTES]; // room for one
-        assert_eq!(write(&mut page, &sample()), Err(TooManyDevices));
+        assert_eq!(
+            write(&mut page, &sample()),
+            Err(WriteError::TooManyDevices {
+                count: 4,
+                capacity: 1
+            })
+        );
         assert_eq!(write(&mut page, &sample()[..1]), Ok(()));
         assert_eq!(entry_capacity(0), 0, "a page with no header holds nothing");
         assert_eq!(entry_capacity(HEADER_BYTES), 0);
@@ -759,10 +800,17 @@ mod tests {
                 }
             }
         }
-        assert_eq!(write(&mut [], &[]), Err(TooManyDevices));
+        assert_eq!(write(&mut [], &[]), Err(WriteError::PageShorterThanHeader));
         assert_eq!(
             write(&mut [0u8; HEADER_BYTES - 1], &[]),
-            Err(TooManyDevices)
+            Err(WriteError::PageShorterThanHeader)
+        );
+        assert_eq!(
+            write(&mut [0u8; HEADER_BYTES], &devices[..1]),
+            Err(WriteError::TooManyDevices {
+                count: 1,
+                capacity: 0
+            })
         );
     }
 
@@ -1107,7 +1155,19 @@ mod verification {
 
         let mut page = [0u8; PAGE];
         let fits = len >= HEADER_BYTES && count <= entry_capacity(len);
-        assert_eq!(write(&mut page[..len], &devices[..count]).is_ok(), fits);
+        let result = write(&mut page[..len], &devices[..count]);
+        assert_eq!(result.is_ok(), fits);
+        if len < HEADER_BYTES {
+            assert_eq!(result, Err(WriteError::PageShorterThanHeader));
+        } else if !fits {
+            assert_eq!(
+                result,
+                Err(WriteError::TooManyDevices {
+                    count,
+                    capacity: entry_capacity(len) as u32,
+                })
+            );
+        }
         if fits {
             let roster = Roster::read(&page[..len]).expect("a written page reads");
             assert_eq!(roster.len(), count);
