@@ -15,28 +15,29 @@
 //!   16..     entries, ENTRY_BYTES each
 //!   an entry:
 //!   0..4     ordinal: which device of this transport, 0-based
-//!   4..8     transport: one of the TRANSPORT_ kinds below
+//!   4..8     transport: a Transport number, one of its kinds below
 //! ```
 //!
 //! [`Roster::read`] checks the header before it lends out an entry: the page holds the header, it
-//! starts with [`MAGIC`], and the count fits both the page and the capacity word, which in turn fits
-//! the page. Each refusal is its own [`ReadError`].
+//! starts with [`MAGIC`] (a roster of another version is its own refusal), and the count fits both
+//! the page and the capacity word, which in turn fits the page. Each refusal is its own
+//! [`ReadError`].
 //!
 //! # Examples
 //!
 //! ```
-//! use block_roster_contract::{Device, Roster, TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS};
+//! use block_roster_contract::{Device, Roster, Transport};
 //!
 //! # fn main() -> Result<(), Box<dyn core::error::Error>> {
 //! // The writer lays out the page once.
 //! let mut page = [0u8; 4096];
-//! let devices = [Device { ordinal: 0, transport: TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS }];
+//! let devices = [Device::new(Transport::NON_VOLATILE_MEMORY_EXPRESS, 0)];
 //! block_roster_contract::write(&mut page, &devices)?;
 //!
 //! // A reader checks the header, then walks the devices.
 //! let roster = Roster::read(&page)?;
 //! for device in &roster {
-//!     assert_eq!(device.transport_name(), Some("nvme"));
+//!     assert_eq!(device.transport().name(), Some("nvme"));
 //! }
 //! # Ok(())
 //! # }
@@ -47,15 +48,16 @@
 //! The header checks are all `read` does. The ordinal and the transport of each entry are numbers
 //! the writer chose, and nothing here bounds them: a reader that indexes a table of its own by
 //! [`Device::ordinal`] bounds the index itself, and a transport it does not know has no name
-//! ([`Device::transport_name`] returns `None`). The page is a snapshot of the moment the writer laid it
+//! ([`Transport::name`] returns `None`). The page is a snapshot of the moment the writer laid it
 //! out. It does not change while a program holds it, and it says nothing of a device attached
 //! later.
 
 //! # Identity
 //!
-//! The page's identity is frozen: [`INTERFACE_ID`] is 5, [`VERSION`] is 1 and [`MAGIC`] is the
-//! bytes `blkrosv1`. The id stays 5 for good. A layout break is a new version, which re-mints the
-//! magic in the same change; it is never a new id, and a retired value is never reused.
+//! The page's identity is frozen: [`INTERFACE_ID`] is 5, [`VERSION`] is 1.0 (`1 << 16`) and
+//! [`MAGIC`] is the bytes `blkrosv1`, whose last digit is the version's breaking part. The id stays
+//! 5 for good. A layout break is a new version, which re-mints the magic in the same change; it is
+//! never a new id, and a retired value is never reused.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -64,14 +66,20 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeExample;
 
-/// `"blkrosv1"` little-endian, at offset 0. A page that does not start with this is not a roster,
-/// and in particular a zeroed frame is not an empty one. The digits are the page layout's version
-/// ([`VERSION`]); a bump re-mints both in one change.
-pub const MAGIC: u64 = u64::from_le_bytes(*b"blkrosv1");
+/// The bytes `blkrosv1`, at offset 0. A page that does not start with this is not a roster, and in
+/// particular a zeroed frame is not an empty one. The last byte is the digit of the version's
+/// breaking part ([`VERSION`]); a bump re-mints both in one change.
+pub const MAGIC: [u8; 8] = *b"blkrosv1";
 
-/// The page layout's version, the digits [`MAGIC`] carries. A break bumps this and re-mints the
-/// magic in the same change, and `CHANGELOG.md` says what the new layout is.
-pub const VERSION: u32 = 1;
+/// The page layout's version: the breaking part in the high 16 bits, the additions part in the low
+/// 16, so 1.0 here. It covers the header (the magic, the count word and the capacity word), the
+/// width and order of an entry's two words, and the meaning of each [`Transport`] number. A break
+/// raises the breaking part and re-mints the magic's last digit in the same change, and
+/// `CHANGELOG.md` says what the new layout is. The digit has room up to 9, so a tenth layout
+/// re-mints the magic's name as well.
+pub const VERSION: u32 = 1 << 16;
+
+const _: () = assert!(VERSION >> 16 <= 9 && MAGIC[7] == b'0' + (VERSION >> 16) as u8);
 
 /// This interface's identity: 5, naming the block roster page. The number is the crate's to keep
 /// across a rename and no other interface ever reuses it; the ids of the interfaces a program links
@@ -85,20 +93,98 @@ pub const ENTRY_BYTES: usize = 8;
 /// Where the first entry starts: magic, count, capacity.
 pub const HEADER_BYTES: usize = 16;
 
-#[doc(alias = "virtio-mmio")]
-/// A virtio-mmio device: the ordinal is its position among block devices on the mmio bus, counted
-/// the way the writer's own scan counts them.
-pub const TRANSPORT_VIRTIO_MEMORY_MAPPED_IO: u32 = 0;
+/// The bus a block device came off, as the page's transport word carries it.
+///
+/// The kinds are associated constants. A number this build does not name is still a `Transport`,
+/// since a page from a newer writer may carry one: [`Transport::name`] answers `None` for it, and
+/// its `Display` form prints the number.
+///
+/// # Examples
+///
+/// ```
+/// use block_roster_contract::Transport;
+///
+/// assert_eq!(Transport::VIRTUAL_IO_PCI.get(), 1);
+/// assert_eq!(Transport::new(2), Transport::NON_VOLATILE_MEMORY_EXPRESS);
+/// assert_eq!(Transport::new(2).name(), Some("nvme"));
+/// assert_eq!(Transport::new(99).name(), None);
+/// ```
+#[doc(alias = "virtio")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct Transport(u32);
 
-#[doc(alias = "virtio-pci")]
-/// A virtio-blk function on the `PCIe` bus (the virtio specification's Peripheral Component Interconnect (PCI) transport).
-pub const TRANSPORT_VIRTIO_PCI: u32 = 1;
+impl Transport {
+    /// A virtio-mmio device: the ordinal is its position among block devices on the mmio bus,
+    /// counted the way the writer's own scan counts them.
+    #[doc(alias = "virtio-mmio")]
+    #[doc(alias = "TRANSPORT_VIRTIO_MEMORY_MAPPED_IO")]
+    pub const VIRTUAL_IO_MEMORY_MAPPED_IO: Transport = Transport(0);
 
-#[doc(alias = "nvme")]
-/// An `NVMe` controller on the `PCIe` bus, found by its class code: the ordinal is its position among
-/// `NVMe` controllers in the writer's bus walk, so ordinal 0 is the first
-/// controller the writer finds.
-pub const TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS: u32 = 2;
+    /// A virtio-blk function on the `PCIe` bus (the virtio specification's Peripheral Component
+    /// Interconnect (PCI) transport).
+    #[doc(alias = "virtio-pci")]
+    #[doc(alias = "TRANSPORT_VIRTIO_PCI")]
+    pub const VIRTUAL_IO_PCI: Transport = Transport(1);
+
+    /// An `NVMe` controller on the `PCIe` bus, found by its class code: the ordinal is its position
+    /// among `NVMe` controllers in the writer's bus walk, so ordinal 0 is the first controller the
+    /// writer finds.
+    #[doc(alias = "nvme")]
+    #[doc(alias = "TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS")]
+    pub const NON_VOLATILE_MEMORY_EXPRESS: Transport = Transport(2);
+
+    /// The transport the page's word `number` names, whether or not this build knows it.
+    #[must_use]
+    pub const fn new(number: u32) -> Transport {
+        Transport(number)
+    }
+
+    /// The number the page's transport word carries.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    /// The transport's name, for a listing a person reads. `None` for a number this build does not
+    /// know, which is what a reader of a page written by a newer writer would see.
+    ///
+    /// The printed names are the ones the outside world already uses rather than the identifiers:
+    /// the virtio specification's two transports, and `nvme`, which is QEMU's device model, Linux's
+    /// driver and device prefix, and what diagnostics for that hardware print.
+    #[must_use]
+    pub const fn name(self) -> Option<&'static str> {
+        match self {
+            Transport::VIRTUAL_IO_MEMORY_MAPPED_IO => Some("virtio-mmio"),
+            Transport::VIRTUAL_IO_PCI => Some("virtio-pci"),
+            Transport::NON_VOLATILE_MEMORY_EXPRESS => Some("nvme"),
+            _ => None,
+        }
+    }
+}
+
+impl From<u32> for Transport {
+    fn from(number: u32) -> Transport {
+        Transport(number)
+    }
+}
+
+impl From<Transport> for u32 {
+    fn from(transport: Transport) -> u32 {
+        transport.0
+    }
+}
+
+/// The transport's [name](Transport::name), or `transport ` and the number for one this build does
+/// not know.
+impl core::fmt::Display for Transport {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.name() {
+            Some(name) => f.write_str(name),
+            None => write!(f, "transport {}", self.0),
+        }
+    }
+}
 
 /// One attached block device: which bus, and which one of them.
 ///
@@ -107,43 +193,53 @@ pub const TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS: u32 = 2;
 /// decides which program gets which device's endpoint, at wiring time, and nothing a program
 /// computes from a roster can change that.
 ///
-/// Both fields are the writer's numbers, unchecked: see "What a reader may trust" in the crate
-/// documentation.
+/// Both are the writer's numbers, unchecked: see "What a reader may trust" in the crate
+/// documentation. The fields are private, behind [`Device::new`] and the two getters.
 ///
 /// The derived order sorts by transport and then by ordinal, so a sorted listing groups the
-/// devices by bus. The order of the fields below is that sort order, and it is published behavior:
+/// devices by bus. The order of the fields is that sort order, and it is published behavior:
 /// moving a field changes how every caller's sorted listing reads. The page layout does not follow
 /// the field order, since [`write()`] and [`Roster::get`] name each field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Device {
-    /// [`TRANSPORT_VIRTIO_MEMORY_MAPPED_IO`], [`TRANSPORT_VIRTIO_PCI`] or
-    /// [`TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS`].
-    pub transport: u32,
+    /// The bus the device came off.
+    transport: Transport,
     /// Which block device of this transport, 0-based, in the order the writer's scan finds them.
-    pub ordinal: u32,
+    ordinal: u32,
 }
 
 impl Device {
-    /// The transport's name, for a listing a person reads. `None` for a number this build does not
-    /// know, which is what a reader of a page written by a newer writer would see.
-    ///
-    /// The printed names are the ones the outside world already uses rather than the identifiers:
-    /// the virtio specification's two transports, and `nvme`, which is QEMU's device model, Linux's
-    /// driver and device prefix, and what diagnostics for that hardware print.
+    /// The device `ordinal` of `transport`, 0-based.
+    #[must_use]
+    pub const fn new(transport: Transport, ordinal: u32) -> Device {
+        Device { transport, ordinal }
+    }
+
+    /// The bus the device came off.
+    #[must_use]
+    pub const fn transport(&self) -> Transport {
+        self.transport
+    }
+
+    /// Which block device of its transport this is, 0-based, in the order the writer's scan finds
+    /// them.
+    #[must_use]
+    pub const fn ordinal(&self) -> u32 {
+        self.ordinal
+    }
+
+    /// The transport's name, for a listing a person reads: [`Transport::name`] of
+    /// [`Device::transport`]. `None` for a number this build does not know.
+    #[must_use]
     pub const fn transport_name(&self) -> Option<&'static str> {
-        match self.transport {
-            TRANSPORT_VIRTIO_MEMORY_MAPPED_IO => Some("virtio-mmio"),
-            TRANSPORT_VIRTIO_PCI => Some("virtio-pci"),
-            TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS => Some("nvme"),
-            _ => None,
-        }
+        self.transport.name()
     }
 
     /// The device one entry of a page holds: the ordinal in its first four bytes, the transport
     /// in the next four.
     const fn from_entry(entry: &[u8; ENTRY_BYTES]) -> Device {
         Device {
-            transport: u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]),
+            transport: Transport(u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]])),
             ordinal: u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]),
         }
     }
@@ -179,15 +275,15 @@ pub const fn entry_capacity(page_bytes: usize) -> usize {
 /// # fn main() -> Result<(), Box<dyn core::error::Error>> {
 /// let mut page = [0u8; 4096];
 /// let devices = [
-///     Device { ordinal: 0, transport: TRANSPORT_VIRTIO_MEMORY_MAPPED_IO },
-///     Device { ordinal: 0, transport: TRANSPORT_VIRTIO_PCI },
-///     Device { ordinal: 0, transport: TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS },
+///     Device::new(Transport::VIRTUAL_IO_MEMORY_MAPPED_IO, 0),
+///     Device::new(Transport::VIRTUAL_IO_PCI, 0),
+///     Device::new(Transport::NON_VOLATILE_MEMORY_EXPRESS, 0),
 /// ];
 /// block_roster_contract::write(&mut page, &devices)?;
 ///
 /// let roster = Roster::read(&page)?;
 /// assert_eq!(roster.len(), 3);
-/// assert_eq!(roster.get(2).and_then(|device| device.transport_name()), Some("nvme"));
+/// assert_eq!(roster.get(2).and_then(|device| device.transport().name()), Some("nvme"));
 ///
 /// // A page with room for one device refuses three, and keeps what it held.
 /// let mut small = [0u8; 24];
@@ -216,14 +312,14 @@ pub const fn write(page: &mut [u8], devices: &[Device]) -> Result<(), WriteError
     }
     // `devices.len()` is at most `capacity`, a `u32`, so the conversion keeps every bit.
     let count = devices.len() as u32;
-    store(page, 0, &MAGIC.to_le_bytes());
+    store(page, 0, &MAGIC);
     store(page, 8, &count.to_le_bytes());
     store(page, 12, &capacity.to_le_bytes());
     let mut index = 0;
     while index < devices.len() {
         let at = HEADER_BYTES + index * ENTRY_BYTES;
         store(page, at, &devices[index].ordinal.to_le_bytes());
-        store(page, at + 4, &devices[index].transport.to_le_bytes());
+        store(page, at + 4, &devices[index].transport.0.to_le_bytes());
         index += 1;
     }
     let mut at = HEADER_BYTES + devices.len() * ENTRY_BYTES;
@@ -300,9 +396,16 @@ pub enum ReadError {
     /// The page is shorter than [`HEADER_BYTES`], so it cannot hold even an empty roster: the
     /// mapping is shorter than the page it stands for.
     TooShort,
-    /// The page does not start with [`MAGIC`]. A frame nobody wrote, a page of another kind, or a
-    /// roster of another [`VERSION`].
+    /// The page does not start with [`MAGIC`] or with a roster magic of another version: a frame
+    /// nobody wrote, or a page of another kind.
     NotARoster,
+    /// The page starts with a roster magic whose version digit is `digit`, not the digit of this
+    /// build's [`VERSION`]: a roster from a writer of another layout, which this build cannot read.
+    #[non_exhaustive]
+    OtherVersion {
+        /// The digit the page's magic ends with.
+        digit: u8,
+    },
     /// The count word names more entries than the page has room for: the writer is broken, or
     /// the mapping is shorter than the page.
     CountBeyondPage,
@@ -318,6 +421,13 @@ impl core::fmt::Display for ReadError {
         f.write_str(match self {
             ReadError::TooShort => "the page is shorter than the roster header",
             ReadError::NotARoster => "the page does not start with the roster magic",
+            ReadError::OtherVersion { digit } => {
+                return write!(
+                    f,
+                    "the page is a roster of version digit {}, not {}",
+                    *digit as char, MAGIC[7] as char
+                );
+            }
             ReadError::CountBeyondPage => "the roster's count runs past the end of the page",
             ReadError::CapacityBeyondPage => {
                 "the roster's capacity word claims more room than the page has"
@@ -356,7 +466,8 @@ impl<'a> Roster<'a> {
     /// Read a mapped page, or say why it is not a roster.
     ///
     /// `read` checks the header against the page in this order: the page holds the header
-    /// ([`ReadError::TooShort`]), it starts with [`MAGIC`] ([`ReadError::NotARoster`]), the count
+    /// ([`ReadError::TooShort`]), it starts with [`MAGIC`] ([`ReadError::NotARoster`], or
+    /// [`ReadError::OtherVersion`] for a roster magic with another version digit), the count
     /// fits the page ([`ReadError::CountBeyondPage`]), the capacity word fits the page
     /// ([`ReadError::CapacityBeyondPage`]), and the count fits the capacity word
     /// ([`ReadError::CountBeyondCapacity`]). A page longer than the capacity word says is
@@ -370,17 +481,17 @@ impl<'a> Roster<'a> {
     /// # Errors
     ///
     /// The first check the page fails, in the order above: [`ReadError::TooShort`],
-    /// [`ReadError::NotARoster`], [`ReadError::CountBeyondPage`],
+    /// [`ReadError::NotARoster`], [`ReadError::OtherVersion`], [`ReadError::CountBeyondPage`],
     /// [`ReadError::CapacityBeyondPage`] or [`ReadError::CountBeyondCapacity`].
     ///
     /// # Examples
     ///
     /// ```
-    /// use block_roster_contract::{Device, ReadError, Roster, TRANSPORT_VIRTIO_PCI};
+    /// use block_roster_contract::{Device, ReadError, Roster, Transport};
     ///
     /// # fn main() -> Result<(), Box<dyn core::error::Error>> {
     /// let mut page = [0u8; 64];
-    /// block_roster_contract::write(&mut page, &[Device { ordinal: 0, transport: TRANSPORT_VIRTIO_PCI }])?;
+    /// block_roster_contract::write(&mut page, &[Device::new(Transport::VIRTUAL_IO_PCI, 0)])?;
     /// let roster = Roster::read(&page)?;
     /// assert_eq!(roster.len(), 1);
     /// assert_eq!(roster.capacity(), 6);
@@ -394,11 +505,20 @@ impl<'a> Roster<'a> {
         if page.len() < HEADER_BYTES {
             return Err(ReadError::TooShort);
         }
-        let magic = u64::from_le_bytes([
-            page[0], page[1], page[2], page[3], page[4], page[5], page[6], page[7],
-        ]);
-        if magic != MAGIC {
-            return Err(ReadError::NotARoster);
+        let mut at = 0;
+        while at < MAGIC.len() - 1 {
+            if page[at] != MAGIC[at] {
+                return Err(ReadError::NotARoster);
+            }
+            at += 1;
+        }
+        let digit = page[MAGIC.len() - 1];
+        if digit != MAGIC[MAGIC.len() - 1] {
+            return Err(if digit.is_ascii_digit() {
+                ReadError::OtherVersion { digit }
+            } else {
+                ReadError::NotARoster
+            });
         }
         let room = entry_capacity(page.len());
         let count = word(page, 8);
@@ -457,9 +577,10 @@ impl<'a> Roster<'a> {
     }
 
     /// How many of the devices came off `transport`.
-    pub fn count_by_transport(&self, transport: u32) -> usize {
+    #[must_use]
+    pub fn count_by_transport(&self, transport: Transport) -> usize {
         self.devices()
-            .filter(|device| device.transport == transport)
+            .filter(|device| device.transport() == transport)
             .count()
     }
 }
@@ -525,22 +646,10 @@ mod tests {
 
     fn sample() -> [Device; 4] {
         [
-            Device {
-                ordinal: 0,
-                transport: TRANSPORT_VIRTIO_MEMORY_MAPPED_IO,
-            },
-            Device {
-                ordinal: 1,
-                transport: TRANSPORT_VIRTIO_MEMORY_MAPPED_IO,
-            },
-            Device {
-                ordinal: 2,
-                transport: TRANSPORT_VIRTIO_MEMORY_MAPPED_IO,
-            },
-            Device {
-                ordinal: 0,
-                transport: TRANSPORT_VIRTIO_PCI,
-            },
+            Device::new(Transport::VIRTUAL_IO_MEMORY_MAPPED_IO, 0),
+            Device::new(Transport::VIRTUAL_IO_MEMORY_MAPPED_IO, 1),
+            Device::new(Transport::VIRTUAL_IO_MEMORY_MAPPED_IO, 2),
+            Device::new(Transport::VIRTUAL_IO_PCI, 0),
         ]
     }
 
@@ -560,10 +669,14 @@ mod tests {
             "past the end is None, not the next entry"
         );
         assert_eq!(
-            roster.count_by_transport(TRANSPORT_VIRTIO_MEMORY_MAPPED_IO),
+            roster.count_by_transport(Transport::VIRTUAL_IO_MEMORY_MAPPED_IO),
             3
         );
-        assert_eq!(roster.count_by_transport(TRANSPORT_VIRTIO_PCI), 1);
+        assert_eq!(roster.count_by_transport(Transport::VIRTUAL_IO_PCI), 1);
+        assert_eq!(
+            roster.count_by_transport(Transport::NON_VOLATILE_MEMORY_EXPRESS),
+            0
+        );
         assert_eq!(roster.devices().len(), 4);
         assert!(roster.devices().eq(sample()));
     }
@@ -652,12 +765,13 @@ mod tests {
         let errors = [
             ReadError::TooShort,
             ReadError::NotARoster,
+            ReadError::OtherVersion { digit: b'2' },
             ReadError::CountBeyondPage,
             ReadError::CapacityBeyondPage,
             ReadError::CountBeyondCapacity,
         ];
-        let mut messages = [[0u8; 128]; 5];
-        let mut lengths = [0usize; 5];
+        let mut messages = [[0u8; 128]; 6];
+        let mut lengths = [0usize; 6];
         for (index, error) in errors.iter().enumerate() {
             lengths[index] = render(error, &mut messages[index]);
             assert!(lengths[index] > 0);
@@ -720,25 +834,13 @@ mod tests {
     #[test]
     fn devices_sort_by_transport_then_ordinal() {
         let mut devices = [
-            Device {
-                transport: TRANSPORT_VIRTIO_PCI,
-                ordinal: 0,
-            },
-            Device {
-                transport: TRANSPORT_VIRTIO_MEMORY_MAPPED_IO,
-                ordinal: 1,
-            },
-            Device {
-                transport: TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS,
-                ordinal: 0,
-            },
-            Device {
-                transport: TRANSPORT_VIRTIO_MEMORY_MAPPED_IO,
-                ordinal: 0,
-            },
+            Device::new(Transport::VIRTUAL_IO_PCI, 0),
+            Device::new(Transport::VIRTUAL_IO_MEMORY_MAPPED_IO, 1),
+            Device::new(Transport::NON_VOLATILE_MEMORY_EXPRESS, 0),
+            Device::new(Transport::VIRTUAL_IO_MEMORY_MAPPED_IO, 0),
         ];
         devices.sort();
-        let order = devices.map(|device| (device.transport, device.ordinal));
+        let order = devices.map(|device| (device.transport().get(), device.ordinal()));
         assert_eq!(order, [(0, 0), (0, 1), (1, 0), (2, 0)]);
     }
 
@@ -746,18 +848,15 @@ mod tests {
     #[test]
     fn an_entry_reads_its_ordinal_then_its_transport() {
         let mut page = [0u8; HEADER_BYTES + ENTRY_BYTES];
-        write(
-            &mut page,
-            &[Device {
-                transport: 0,
-                ordinal: 0,
-            }],
-        )
-        .unwrap();
+        write(&mut page, &[Device::new(Transport::new(0), 0)]).unwrap();
         page[HEADER_BYTES..].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
         let device = Roster::read(&page).unwrap().get(0).unwrap();
-        assert_eq!(device.ordinal, 0x0403_0201);
-        assert_eq!(device.transport, 0x0807_0605);
+        assert_eq!(device.ordinal(), 0x0403_0201);
+        assert_eq!(device.transport(), Transport::new(0x0807_0605));
+        assert_eq!(
+            device,
+            Device::new(Transport::new(0x0807_0605), 0x0403_0201)
+        );
     }
 
     #[test]
@@ -834,37 +933,18 @@ mod tests {
     #[test]
     fn transports_are_named_and_an_unknown_one_is_not_guessed() {
         assert_eq!(
-            Device {
-                ordinal: 0,
-                transport: TRANSPORT_VIRTIO_MEMORY_MAPPED_IO
-            }
-            .transport_name(),
+            Device::new(Transport::VIRTUAL_IO_MEMORY_MAPPED_IO, 0).transport_name(),
             Some("virtio-mmio"),
         );
         assert_eq!(
-            Device {
-                ordinal: 0,
-                transport: TRANSPORT_VIRTIO_PCI
-            }
-            .transport_name(),
+            Device::new(Transport::VIRTUAL_IO_PCI, 0).transport_name(),
             Some("virtio-pci"),
         );
         assert_eq!(
-            Device {
-                ordinal: 0,
-                transport: TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS
-            }
-            .transport_name(),
+            Device::new(Transport::NON_VOLATILE_MEMORY_EXPRESS, 0).transport_name(),
             Some("nvme"),
         );
-        assert_eq!(
-            Device {
-                ordinal: 0,
-                transport: 99
-            }
-            .transport_name(),
-            None,
-        );
+        assert_eq!(Device::new(Transport::new(99), 0).transport_name(), None,);
     }
 
     /// The kinds are wire values a `no_std` reader built from another commit compares against, so
@@ -872,9 +952,24 @@ mod tests {
     /// against the constants would follow a renumbering instead of catching it.
     #[test]
     fn the_transport_kinds_keep_their_wire_values() {
-        assert_eq!(TRANSPORT_VIRTIO_MEMORY_MAPPED_IO, 0);
-        assert_eq!(TRANSPORT_VIRTIO_PCI, 1);
-        assert_eq!(TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS, 2);
+        assert_eq!(Transport::VIRTUAL_IO_MEMORY_MAPPED_IO.get(), 0);
+        assert_eq!(Transport::VIRTUAL_IO_PCI.get(), 1);
+        assert_eq!(Transport::NON_VOLATILE_MEMORY_EXPRESS.get(), 2);
+        assert_eq!(u32::from(Transport::NON_VOLATILE_MEMORY_EXPRESS), 2);
+        assert_eq!(Transport::from(1), Transport::VIRTUAL_IO_PCI);
+        assert_eq!(Transport::new(7).get(), 7);
+    }
+
+    /// A transport prints its name, and one this build does not know prints its number.
+    #[test]
+    fn a_transport_prints_its_name_or_its_number() {
+        let mut message = [0u8; 32];
+        let length = render(&Transport::VIRTUAL_IO_MEMORY_MAPPED_IO, &mut message);
+        assert_eq!(&message[..length], b"virtio-mmio");
+        let length = render(&Transport::NON_VOLATILE_MEMORY_EXPRESS, &mut message);
+        assert_eq!(&message[..length], b"nvme");
+        let length = render(&Transport::new(99), &mut message);
+        assert_eq!(&message[..length], b"transport 99");
     }
 
     /// The magic is a fixed byte string on disk, not whatever `u64::from_le_bytes` happens to
@@ -883,8 +978,37 @@ mod tests {
     #[test]
     fn the_identity_keeps_its_frozen_values() {
         assert_eq!(INTERFACE_ID, 5);
-        assert_eq!(VERSION, 1);
-        assert_eq!(MAGIC.to_le_bytes(), *b"blkrosv1");
+        assert_eq!(VERSION, 0x0001_0000);
+        assert_eq!(MAGIC, *b"blkrosv1");
+    }
+
+    /// A roster magic that differs only in its version digit is a roster of another layout, told
+    /// apart from a page that is no roster at all.
+    #[test]
+    fn a_roster_of_another_version_is_its_own_refusal() {
+        let mut page = [0u8; 64];
+        write(&mut page, &sample()[..1]).unwrap();
+        page[7] = b'2';
+        assert_eq!(
+            Roster::read(&page),
+            Err(ReadError::OtherVersion { digit: b'2' })
+        );
+        let mut message = [0u8; 64];
+        let length = render(&ReadError::OtherVersion { digit: b'2' }, &mut message);
+        assert_eq!(
+            &message[..length],
+            b"the page is a roster of version digit 2, not 1"
+        );
+        page[7] = b'x';
+        assert_eq!(Roster::read(&page), Err(ReadError::NotARoster));
+        page[7] = b'1';
+        page[6] = b'w';
+        assert_eq!(Roster::read(&page), Err(ReadError::NotARoster));
+        page[6] = b'v';
+        page[0] = b'c';
+        assert_eq!(Roster::read(&page), Err(ReadError::NotARoster));
+        page[0] = b'b';
+        assert!(Roster::read(&page).is_ok());
     }
 
     #[test]
@@ -929,25 +1053,18 @@ mod tests {
     #[test]
     fn a_roster_prints_its_devices() {
         let mut page = [0u8; HEADER_BYTES + 2 * ENTRY_BYTES];
-        write(
-            &mut page,
-            &[Device {
-                transport: TRANSPORT_VIRTIO_PCI,
-                ordinal: 3,
-            }],
-        )
-        .unwrap();
+        write(&mut page, &[Device::new(Transport::VIRTUAL_IO_PCI, 3)]).unwrap();
         let roster = Roster::read(&page).unwrap();
         let mut text = [0u8; 128];
         let length = render(&Shown(&roster), &mut text);
         assert_eq!(
             core::str::from_utf8(&text[..length]).unwrap(),
-            "Roster { capacity: 2, devices: [Device { transport: 1, ordinal: 3 }] }"
+            "Roster { capacity: 2, devices: [Device { transport: Transport(1), ordinal: 3 }] }"
         );
         let length = render(&Shown(&roster.devices()), &mut text);
         assert_eq!(
             core::str::from_utf8(&text[..length]).unwrap(),
-            "[Device { transport: 1, ordinal: 3 }]"
+            "[Device { transport: Transport(1), ordinal: 3 }]"
         );
     }
 
@@ -999,10 +1116,7 @@ mod tests {
     fn a_page_is_laid_out_and_checked_at_compile_time() {
         const PAGE: [u8; HEADER_BYTES + 2 * ENTRY_BYTES] = {
             let mut page = [0xA5u8; HEADER_BYTES + 2 * ENTRY_BYTES];
-            let devices = [Device {
-                transport: TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS,
-                ordinal: 7,
-            }];
+            let devices = [Device::new(Transport::NON_VOLATILE_MEMORY_EXPRESS, 7)];
             assert!(write(&mut page, &devices).is_ok());
             page
         };
@@ -1012,10 +1126,7 @@ mod tests {
         };
         assert_eq!(
             FIRST,
-            Some(Device {
-                transport: TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS,
-                ordinal: 7,
-            })
+            Some(Device::new(Transport::NON_VOLATILE_MEMORY_EXPRESS, 7))
         );
         assert!(
             PAGE[HEADER_BYTES + ENTRY_BYTES..]
@@ -1092,18 +1203,9 @@ mod verification {
     #[kani::unwind(41)]
     fn write_then_read_returns_the_same_devices_in_order() {
         let devices: [Device; 3] = [
-            Device {
-                ordinal: kani::any(),
-                transport: kani::any(),
-            },
-            Device {
-                ordinal: kani::any(),
-                transport: kani::any(),
-            },
-            Device {
-                ordinal: kani::any(),
-                transport: kani::any(),
-            },
+            Device::new(Transport::new(kani::any()), kani::any()),
+            Device::new(Transport::new(kani::any()), kani::any()),
+            Device::new(Transport::new(kani::any()), kani::any()),
         ];
         let count: usize = kani::any();
         kani::assume(count <= devices.len());
@@ -1135,18 +1237,9 @@ mod verification {
     #[kani::unwind(41)]
     fn write_is_total_on_any_page_length() {
         let devices: [Device; 3] = [
-            Device {
-                ordinal: kani::any(),
-                transport: kani::any(),
-            },
-            Device {
-                ordinal: kani::any(),
-                transport: kani::any(),
-            },
-            Device {
-                ordinal: kani::any(),
-                transport: kani::any(),
-            },
+            Device::new(Transport::new(kani::any()), kani::any()),
+            Device::new(Transport::new(kani::any()), kani::any()),
+            Device::new(Transport::new(kani::any()), kani::any()),
         ];
         let count: usize = kani::any();
         kani::assume(count <= devices.len());
@@ -1186,6 +1279,31 @@ mod verification {
         let capacity = entry_capacity(len);
         assert!(HEADER_BYTES + capacity * ENTRY_BYTES <= len);
         assert!(len - HEADER_BYTES - capacity * ENTRY_BYTES < ENTRY_BYTES);
+    }
+
+    /// Falsification: replayable `falsifications/verification.read_tells_another_version_from_a_foreign_page.patch`
+    /// **`read` tells a roster of another version from a page that is no roster**: for any eight
+    /// bytes at the start of a page, `read` answers [`ReadError::OtherVersion`] exactly when the
+    /// first seven are `blkrosv` and the eighth is a digit other than `1`, carrying that digit, and
+    /// [`ReadError::NotARoster`] exactly when the bytes are neither that nor [`MAGIC`].
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn read_tells_another_version_from_a_foreign_page() {
+        let mut page = [0u8; HEADER_BYTES];
+        let magic: [u8; 8] = kani::any();
+        page[..8].copy_from_slice(&magic);
+        let result = Roster::read(&page);
+        let roster_name = magic[..7] == MAGIC[..7];
+        let other_digit = magic[7].is_ascii_digit() && magic[7] != MAGIC[7];
+        assert_eq!(
+            result == Err(ReadError::OtherVersion { digit: magic[7] }),
+            roster_name && other_digit
+        );
+        assert_eq!(
+            result == Err(ReadError::NotARoster),
+            magic != MAGIC && !(roster_name && other_digit)
+        );
+        assert_eq!(result.is_ok(), magic == MAGIC);
     }
 
     /// Falsification: replayable `falsifications/verification.read_is_total_on_a_whole_page_with_any_header.patch`

@@ -23,6 +23,22 @@ sentence beside it.
   carry examples, and every example uses `?`.
 - The documentation says "the writer" where it said "the kernel".
 - Each release heading carries its date.
+- `MAGIC` is the byte array `*b"blkrosv1"` (`[u8; 8]`), not those bytes read as a `u64`, so the
+  constant reads as the page does on any endianness. `VERSION` is the pair 1.0 (`1 << 16`): the
+  breaking part in the high half, the additions part in the low half. Its documentation lists what
+  the version covers.
+- `Roster::read` refuses a roster magic that differs only in its version digit with
+  `ReadError::OtherVersion { digit }`, apart from `NotARoster`, so a reader can say that the page is
+  a roster of another layout.
+- A transport is the type `Transport`, a `#[repr(transparent)]` wrapper of the page's `u32`, with
+  `new`, `get`, `name`, `Display`, `From<u32>` and `From<Transport> for u32`. Its kinds are the
+  associated constants `VIRTUAL_IO_MEMORY_MAPPED_IO`, `VIRTUAL_IO_PCI` and
+  `NON_VOLATILE_MEMORY_EXPRESS`, which replace the free `TRANSPORT_` constants and keep their
+  numbers; the doc aliases `virtio`, `virtio-mmio`, `virtio-pci` and `nvme` find them. A
+  number this build does not name is still a `Transport`.
+- `Device`'s fields are private. `Device::new(transport, ordinal)` builds one, and
+  `Device::transport` and `Device::ordinal` read it. `Roster::count_by_transport` takes a
+  `Transport`.
 
 ## 0.1.0-pre.4 (2026-11-28)
 

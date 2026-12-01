@@ -10,11 +10,12 @@ header names a capacity and a count of more than 510 entries.
 
 
 diff --git a/src/lib.rs b/src/lib.rs
+index fd31186..ad3c48f 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -361,7 +361,7 @@ impl<'a> Roster<'a> {
-         if magic != MAGIC {
-             return Err(ReadError::NotARoster);
+@@ -520,7 +520,7 @@ impl<'a> Roster<'a> {
+                 ReadError::NotARoster
+             });
          }
 -        let room = entry_capacity(page.len());
 +        let room = word(page, 12) as usize;
