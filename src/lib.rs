@@ -41,7 +41,7 @@
 //! # Ok(())
 //! # }
 //! ```
-//!
+
 //! # What a reader may trust
 //!
 //! The header checks are all `read` does. The ordinal and the transport of each entry are numbers
@@ -50,7 +50,7 @@
 //! ([`Device::transport_name`] returns `None`). The page is a snapshot of the moment the writer laid it
 //! out. It does not change while a program holds it, and it says nothing of a device attached
 //! later.
-//!
+
 //! # Identity
 //!
 //! The page's identity is frozen: [`INTERFACE_ID`] is 5, [`VERSION`] is 1 and [`MAGIC`] is the
@@ -158,23 +158,20 @@ pub const fn entry_capacity(page_bytes: usize) -> usize {
     }
 }
 
-/// Lay a roster into `page`. Refuses with [`TooManyDevices`], and leaves `page` untouched, when the
-/// page cannot hold the header and `devices`: a page shorter than [`HEADER_BYTES`] holds no roster
-/// at all, not even an empty one. `write` never panics, whatever the lengths.
-///
-/// Every byte past the last entry, to the end of `page`, is set to zero, so a reused buffer that
-/// held a longer list keeps none of its entries.
+/// Lay a roster into `page`, never panicking. Every byte past the last entry, to the end of
+/// `page`, is set to zero, so a reused buffer that held a longer list keeps none of its entries.
 ///
 /// The count and capacity words are `u32`, so a page with room for more than `u32::MAX` entries
 /// records a capacity of `u32::MAX` and takes at most that many devices.
 ///
-/// One writer calls this, once, before any program can see the page. See the crate header for what
-/// that buys the reader. `write` is a `const fn`, so a build can lay out a page it embeds.
+/// One writer calls this, once, before any program can see the page (see the crate header). It is
+/// a `const fn`, so a build can lay out a page it embeds.
 ///
 /// # Errors
 ///
-/// [`TooManyDevices`] when `page` is shorter than [`HEADER_BYTES`], or when `devices` holds more
-/// entries than [`entry_capacity`] gives for the page's length.
+/// [`TooManyDevices`], with `page` left untouched, when `page` is shorter than [`HEADER_BYTES`] (it
+/// holds no roster at all, not even an empty one), or when `devices` holds more entries than
+/// [`entry_capacity`] gives for the page's length.
 ///
 /// # Examples
 ///
