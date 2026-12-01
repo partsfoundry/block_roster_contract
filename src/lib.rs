@@ -1,6 +1,6 @@
 //! **What drives are attached**: the roster page, and the authority it is not. `lsblk` reads an
-//! ambient `/sys/block`; here the kernel writes this page once at wiring time and maps it read-only
-//! into exactly the programs granted it, so a program without it has nowhere to look.
+//! ambient `/sys/block`; here the writer lays this page out once at wiring time and it is mapped
+//! read-only into exactly the programs granted it, so a program without it has nowhere to look.
 //!
 //! The roster says a device exists, its bus and its ordinal, and carries no capacity: size is
 //! learned by asking the device, which takes the endpoint. Listing the drives and holding one are
@@ -21,6 +21,26 @@
 //! [`Roster::read`] checks the header before it lends out an entry: the page holds the header, it
 //! starts with [`MAGIC`], and the count fits both the page and the capacity word, which in turn fits
 //! the page. Each refusal is its own [`ReadError`].
+//!
+//! # Examples
+//!
+//! ```
+//! use block_roster_contract::{Device, Roster, TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS};
+//!
+//! # fn main() -> Result<(), Box<dyn core::error::Error>> {
+//! // The writer lays out the page once.
+//! let mut page = [0u8; 4096];
+//! let devices = [Device { ordinal: 0, transport: TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS }];
+//! block_roster_contract::write(&mut page, &devices)?;
+//!
+//! // A reader checks the header, then walks the devices.
+//! let roster = Roster::read(&page)?;
+//! for device in &roster {
+//!     assert_eq!(device.transport_name(), Some("nvme"));
+//! }
+//! # Ok(())
+//! # }
+//! ```
 //!
 //! # What a reader may trust
 //!
@@ -67,7 +87,7 @@ pub const HEADER_BYTES: usize = 16;
 
 #[doc(alias = "virtio-mmio")]
 /// A virtio-mmio device: the ordinal is its position among block devices on the mmio bus, counted
-/// the way the kernel's own scan counts them.
+/// the way the writer's own scan counts them.
 pub const TRANSPORT_VIRTIO_MEMORY_MAPPED_IO: u32 = 0;
 
 #[doc(alias = "virtio-pci")]
@@ -76,16 +96,16 @@ pub const TRANSPORT_VIRTIO_PCI: u32 = 1;
 
 #[doc(alias = "nvme")]
 /// An `NVMe` controller on the `PCIe` bus, found by its class code: the ordinal is its position among
-/// `NVMe` controllers in the kernel's bus walk, so ordinal 0 is the first
-/// controller the kernel finds.
+/// `NVMe` controllers in the writer's bus walk, so ordinal 0 is the first
+/// controller the writer finds.
 pub const TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS: u32 = 2;
 
 /// One attached block device: which bus, and which one of them.
 ///
 /// Deliberately not a handle. Holding this tells you a device exists; it does not let you touch it,
-/// and there is no method here that turns one into the other. The kernel decides which program gets
-/// which device's endpoint, at wiring time, and nothing a program computes from a roster can change
-/// that.
+/// and there is no method here that turns one into the other. The system that wires the machine
+/// decides which program gets which device's endpoint, at wiring time, and nothing a program
+/// computes from a roster can change that.
 ///
 /// Both fields are the writer's numbers, unchecked: see "What a reader may trust" in the crate
 /// documentation.
@@ -99,13 +119,13 @@ pub struct Device {
     /// [`TRANSPORT_VIRTIO_MEMORY_MAPPED_IO`], [`TRANSPORT_VIRTIO_PCI`] or
     /// [`TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS`].
     pub transport: u32,
-    /// Which block device of this transport, 0-based, in the order the kernel's scan finds them.
+    /// Which block device of this transport, 0-based, in the order the writer's scan finds them.
     pub ordinal: u32,
 }
 
 impl Device {
     /// The transport's name, for a listing a person reads. `None` for a number this build does not
-    /// know, which is what a reader of a page written by a newer kernel would see.
+    /// know, which is what a reader of a page written by a newer writer would see.
     ///
     /// The printed names are the ones the outside world already uses rather than the identifiers:
     /// the virtio specification's two transports, and `nvme`, which is QEMU's device model, Linux's
@@ -149,53 +169,100 @@ pub const fn entry_capacity(page_bytes: usize) -> usize {
 /// records a capacity of `u32::MAX` and takes at most that many devices.
 ///
 /// One writer calls this, once, before any program can see the page. See the crate header for what
-/// that buys the reader.
+/// that buys the reader. `write` is a `const fn`, so a build can lay out a page it embeds.
+///
+/// # Errors
+///
+/// [`TooManyDevices`] when `page` is shorter than [`HEADER_BYTES`], or when `devices` holds more
+/// entries than [`entry_capacity`] gives for the page's length.
 ///
 /// # Examples
 ///
 /// ```
 /// # use block_roster_contract::{Device, Roster, TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS};
 /// # use block_roster_contract::{TRANSPORT_VIRTIO_MEMORY_MAPPED_IO, TRANSPORT_VIRTIO_PCI};
+/// # fn main() -> Result<(), Box<dyn core::error::Error>> {
 /// let mut page = [0u8; 4096];
 /// let devices = [
 ///     Device { ordinal: 0, transport: TRANSPORT_VIRTIO_MEMORY_MAPPED_IO },
 ///     Device { ordinal: 0, transport: TRANSPORT_VIRTIO_PCI },
 ///     Device { ordinal: 0, transport: TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS },
 /// ];
-/// block_roster_contract::write(&mut page, &devices).unwrap();
+/// block_roster_contract::write(&mut page, &devices)?;
 ///
-/// let roster = Roster::read(&page).unwrap();
+/// let roster = Roster::read(&page)?;
 /// assert_eq!(roster.len(), 3);
-/// assert_eq!(roster.get(2).unwrap().transport_name(), Some("nvme"));
+/// assert_eq!(roster.get(2).and_then(|device| device.transport_name()), Some("nvme"));
+///
+/// // A page with room for one device refuses three, and keeps what it held.
+/// let mut small = [0u8; 24];
+/// assert!(block_roster_contract::write(&mut small, &devices).is_err());
+/// assert_eq!(small, [0u8; 24]);
+/// # Ok(())
+/// # }
 /// ```
-pub fn write(page: &mut [u8], devices: &[Device]) -> Result<(), TooManyDevices> {
+pub const fn write(page: &mut [u8], devices: &[Device]) -> Result<(), TooManyDevices> {
     if page.len() < HEADER_BYTES {
         return Err(TooManyDevices);
     }
-    let capacity = u32::try_from(entry_capacity(page.len())).unwrap_or(u32::MAX);
-    let Ok(count) = u32::try_from(devices.len()) else {
-        return Err(TooManyDevices);
+    let room = entry_capacity(page.len());
+    let capacity = if fits(u32::MAX, room) {
+        u32::MAX
+    } else {
+        // `room` is below `u32::MAX` here, so the conversion keeps every bit.
+        room as u32
     };
-    if count > capacity {
+    if !fits_count(devices.len(), capacity) {
         return Err(TooManyDevices);
     }
-    page[..8].copy_from_slice(&MAGIC.to_le_bytes());
-    page[8..12].copy_from_slice(&count.to_le_bytes());
-    page[12..16].copy_from_slice(&capacity.to_le_bytes());
-    for (index, device) in devices.iter().enumerate() {
+    // `devices.len()` is at most `capacity`, a `u32`, so the conversion keeps every bit.
+    let count = devices.len() as u32;
+    store(page, 0, &MAGIC.to_le_bytes());
+    store(page, 8, &count.to_le_bytes());
+    store(page, 12, &capacity.to_le_bytes());
+    let mut index = 0;
+    while index < devices.len() {
         let at = HEADER_BYTES + index * ENTRY_BYTES;
-        page[at..at + 4].copy_from_slice(&device.ordinal.to_le_bytes());
-        page[at + 4..at + 8].copy_from_slice(&device.transport.to_le_bytes());
+        store(page, at, &devices[index].ordinal.to_le_bytes());
+        store(page, at + 4, &devices[index].transport.to_le_bytes());
+        index += 1;
     }
-    page[HEADER_BYTES + devices.len() * ENTRY_BYTES..].fill(0);
+    let mut at = HEADER_BYTES + devices.len() * ENTRY_BYTES;
+    while at < page.len() {
+        page[at] = 0;
+        at += 1;
+    }
     Ok(())
 }
 
+/// Copies `bytes` into `page` from offset `at`. The callers have checked that it fits.
+const fn store(page: &mut [u8], at: usize, bytes: &[u8]) {
+    let (_, tail) = page.split_at_mut(at);
+    let (place, _) = tail.split_at_mut(bytes.len());
+    place.copy_from_slice(bytes);
+}
+
+/// Whether a header word of `word` entries fits in `room` entries. The comparison widens both to
+/// `u64`, so no `usize` narrower than 32 bits truncates the word.
+const fn fits(word: u32, room: usize) -> bool {
+    (word as u64) <= (room as u64)
+}
+
+/// Whether `count` devices fit in a capacity word of `capacity`, compared without truncating either.
+const fn fits_count(count: usize, capacity: u32) -> bool {
+    (count as u64) <= (capacity as u64)
+}
+
+/// The little-endian `u32` at `at` in `page`. The caller has checked that the page holds it.
+const fn word(page: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([page[at], page[at + 1], page[at + 2], page[at + 3]])
+}
+
 /// More devices than the page has room for, which includes a page too short for the header: it has
-/// room for no device, not even for the count of zero. The kernel treats this as a wiring bug
+/// room for no device, not even for the count of zero. The writer treats this as a wiring bug
 /// rather than a runtime condition: a machine with more disks than a page can name is a machine
 /// this design has to be told about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TooManyDevices;
 
 impl core::fmt::Display for TooManyDevices {
@@ -208,7 +275,7 @@ impl core::error::Error for TooManyDevices {}
 
 /// Why [`Roster::read`] refused a page. Each refusal points at a different fault, so a reader can
 /// report which one it met without parsing the page itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ReadError {
     /// The page is shorter than [`HEADER_BYTES`], so it cannot hold even an empty roster: the
@@ -246,14 +313,28 @@ impl core::fmt::Display for ReadError {
 impl core::error::Error for ReadError {}
 
 /// A roster page a program holds, borrowed rather than copied.
-#[derive(Debug, Clone, Copy)]
+///
+/// Two rosters are equal when they hold the same devices in the same order and the same capacity
+/// word. Its `Debug` form lists the devices, not the bytes they came from.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Roster<'a> {
     /// The counted entries and nothing past them.
     entries: &'a [[u8; ENTRY_BYTES]],
+    /// The capacity word, which `read` checked against the page.
+    capacity: usize,
+}
+
+impl core::fmt::Debug for Roster<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Roster")
+            .field("capacity", &self.capacity)
+            .field("devices", &self.devices())
+            .finish()
+    }
 }
 
 impl<'a> Roster<'a> {
-    /// Read a mapped page, or say why it is not a roster: [`ReadError`] names each refusal.
+    /// Read a mapped page, or say why it is not a roster.
     ///
     /// `read` checks the header against the page in this order: the page holds the header
     /// ([`ReadError::TooShort`]), it starts with [`MAGIC`] ([`ReadError::NotARoster`]), the count
@@ -264,30 +345,61 @@ impl<'a> Roster<'a> {
     ///
     /// Every refusal matters for the same reason: this page arrives from outside the program, and a
     /// reader that trusted a header it did not check would index past its own mapping.
-    pub fn read(page: &'a [u8]) -> Result<Roster<'a>, ReadError> {
+    ///
+    /// `read` is a `const fn`, so a build can check a page it embeds.
+    ///
+    /// # Errors
+    ///
+    /// The first check the page fails, in the order above: [`ReadError::TooShort`],
+    /// [`ReadError::NotARoster`], [`ReadError::CountBeyondPage`],
+    /// [`ReadError::CapacityBeyondPage`] or [`ReadError::CountBeyondCapacity`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use block_roster_contract::{Device, ReadError, Roster, TRANSPORT_VIRTIO_PCI};
+    ///
+    /// # fn main() -> Result<(), Box<dyn core::error::Error>> {
+    /// let mut page = [0u8; 64];
+    /// block_roster_contract::write(&mut page, &[Device { ordinal: 0, transport: TRANSPORT_VIRTIO_PCI }])?;
+    /// let roster = Roster::read(&page)?;
+    /// assert_eq!(roster.len(), 1);
+    /// assert_eq!(roster.capacity(), 6);
+    ///
+    /// // A frame nobody wrote is not an empty roster.
+    /// assert_eq!(Roster::read(&[0u8; 64]), Err(ReadError::NotARoster));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub const fn read(page: &'a [u8]) -> Result<Roster<'a>, ReadError> {
         if page.len() < HEADER_BYTES {
             return Err(ReadError::TooShort);
         }
-        if page[..8] != MAGIC.to_le_bytes() {
+        let magic = u64::from_le_bytes([
+            page[0], page[1], page[2], page[3], page[4], page[5], page[6], page[7],
+        ]);
+        if magic != MAGIC {
             return Err(ReadError::NotARoster);
         }
-        let word =
-            |at: usize| u32::from_le_bytes([page[at], page[at + 1], page[at + 2], page[at + 3]]);
         let room = entry_capacity(page.len());
-        let count = word(8) as usize;
-        let capacity = word(12) as usize;
-        if count > room {
+        let count = word(page, 8);
+        let capacity = word(page, 12);
+        if !fits(count, room) {
             return Err(ReadError::CountBeyondPage);
         }
-        if capacity > room {
+        if !fits(capacity, room) {
             return Err(ReadError::CapacityBeyondPage);
         }
         if count > capacity {
             return Err(ReadError::CountBeyondCapacity);
         }
-        let (entries, _) = page[HEADER_BYTES..].as_chunks::<ENTRY_BYTES>();
+        let (_, body) = page.split_at(HEADER_BYTES);
+        let (entries, _) = body.as_chunks::<ENTRY_BYTES>();
+        // Both words fit `room`, a `usize`, so the conversions keep every bit.
+        let (entries, _) = entries.split_at(count as usize);
         Ok(Roster {
-            entries: &entries[..count],
+            entries,
+            capacity: capacity as usize,
         })
     }
 
@@ -302,15 +414,27 @@ impl<'a> Roster<'a> {
         self.entries.is_empty()
     }
 
-    /// The device at `index`, counting from 0, or `None` past the end.
-    pub fn get(&self, index: usize) -> Option<Device> {
-        self.entries.get(index).map(Device::from_entry)
+    /// How many entries the writer laid out room for: the page's capacity word, which
+    /// [`Roster::read`] checked against the page. It is at least [`Roster::len`].
+    pub const fn capacity(&self) -> usize {
+        self.capacity
     }
 
-    /// Every device, in the order the kernel found them. The iterator knows its length, which is
-    /// [`Roster::len`].
-    pub fn devices(&self) -> impl ExactSizeIterator<Item = Device> + '_ {
-        self.entries.iter().map(Device::from_entry)
+    /// The device at `index`, counting from 0, or `None` past the end.
+    pub const fn get(&self, index: usize) -> Option<Device> {
+        if index < self.entries.len() {
+            Some(Device::from_entry(&self.entries[index]))
+        } else {
+            None
+        }
+    }
+
+    /// Every device, in the order the writer found them. The iterator borrows the page, not the
+    /// `Roster`, and it knows its length, which is [`Roster::len`].
+    pub fn devices(&self) -> Devices<'a> {
+        Devices {
+            entries: self.entries.iter(),
+        }
     }
 
     /// How many of the devices came off `transport`.
@@ -320,6 +444,61 @@ impl<'a> Roster<'a> {
             .count()
     }
 }
+
+impl<'a> IntoIterator for Roster<'a> {
+    type Item = Device;
+    type IntoIter = Devices<'a>;
+
+    fn into_iter(self) -> Devices<'a> {
+        self.devices()
+    }
+}
+
+impl<'a> IntoIterator for &Roster<'a> {
+    type Item = Device;
+    type IntoIter = Devices<'a>;
+
+    fn into_iter(self) -> Devices<'a> {
+        self.devices()
+    }
+}
+
+/// The devices of a [`Roster`], in page order, from [`Roster::devices`] or a `for` loop over a
+/// roster. It borrows the page, so it may outlive the `Roster` it came from. Its `Debug` form lists
+/// the devices it has left.
+#[derive(Clone)]
+pub struct Devices<'a> {
+    /// The entries not yet yielded.
+    entries: core::slice::Iter<'a, [u8; ENTRY_BYTES]>,
+}
+
+impl core::fmt::Debug for Devices<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_list().entries(self.clone()).finish()
+    }
+}
+
+impl Iterator for Devices<'_> {
+    type Item = Device;
+
+    fn next(&mut self) -> Option<Device> {
+        self.entries.next().map(Device::from_entry)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.entries.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for Devices<'_> {
+    fn next_back(&mut self) -> Option<Device> {
+        self.entries.next_back().map(Device::from_entry)
+    }
+}
+
+impl ExactSizeIterator for Devices<'_> {}
+
+impl core::iter::FusedIterator for Devices<'_> {}
 
 #[cfg(test)]
 mod tests {
@@ -378,7 +557,7 @@ mod tests {
         let page = [0u8; 4096];
         assert_eq!(Roster::read(&page).err(), Some(ReadError::NotARoster));
 
-        // Whereas a roster the kernel deliberately wrote empty reads as empty.
+        // Whereas a roster the writer deliberately wrote empty reads as empty.
         let mut page = [0u8; 4096];
         write(&mut page, &[]).unwrap();
         let roster = Roster::read(&page).unwrap();
@@ -670,6 +849,136 @@ mod tests {
         assert_eq!(&page[..8], b"blkrosv1");
     }
 
+    /// The iterator has a name, runs from both ends, knows its length and stays done once done.
+    /// It borrows the page, so it outlives the `Roster` it came from, and a `for` loop takes a
+    /// roster or a reference to one.
+    #[test]
+    fn devices_is_a_named_iterator_over_the_page() {
+        let mut page = [0u8; 64];
+        write(&mut page, &sample()).unwrap();
+        let mut devices: Devices<'_> = Roster::read(&page).unwrap().devices();
+        assert_eq!(devices.len(), 4);
+        assert_eq!(devices.size_hint(), (4, Some(4)));
+        assert_eq!(devices.next_back(), Some(sample()[3]));
+        assert_eq!(devices.next(), Some(sample()[0]));
+        assert_eq!(devices.len(), 2);
+        let rest = devices.clone();
+        assert!(rest.eq(sample()[1..3].iter().copied()));
+        assert_eq!(devices.by_ref().count(), 2);
+        assert_eq!(devices.next(), None);
+        assert_eq!(devices.next_back(), None);
+
+        let roster = Roster::read(&page).unwrap();
+        let mut seen = 0;
+        for device in &roster {
+            assert_eq!(device, sample()[seen]);
+            seen += 1;
+        }
+        for (index, device) in roster.into_iter().rev().enumerate() {
+            assert_eq!(device, sample()[3 - index]);
+        }
+        assert_eq!(seen, 4);
+    }
+
+    /// `Debug` prints the capacity and the devices, not the page's bytes.
+    #[test]
+    fn a_roster_prints_its_devices() {
+        let mut page = [0u8; HEADER_BYTES + 2 * ENTRY_BYTES];
+        write(
+            &mut page,
+            &[Device {
+                transport: TRANSPORT_VIRTIO_PCI,
+                ordinal: 3,
+            }],
+        )
+        .unwrap();
+        let roster = Roster::read(&page).unwrap();
+        let mut text = [0u8; 128];
+        let length = render(&Shown(&roster), &mut text);
+        assert_eq!(
+            core::str::from_utf8(&text[..length]).unwrap(),
+            "Roster { capacity: 2, devices: [Device { transport: 1, ordinal: 3 }] }"
+        );
+        let length = render(&Shown(&roster.devices()), &mut text);
+        assert_eq!(
+            core::str::from_utf8(&text[..length]).unwrap(),
+            "[Device { transport: 1, ordinal: 3 }]"
+        );
+    }
+
+    /// Shows a value's `Debug` form through `Display`, for `render`.
+    struct Shown<'v, T: core::fmt::Debug>(&'v T);
+
+    impl<T: core::fmt::Debug> core::fmt::Display for Shown<'_, T> {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            write!(f, "{:?}", self.0)
+        }
+    }
+
+    /// Two rosters are equal when their devices and capacity words are, wherever the bytes live.
+    #[test]
+    fn rosters_compare_by_devices_and_capacity() {
+        let mut first = [0u8; 64];
+        let mut second = [0xA5u8; 64];
+        write(&mut first, &sample()).unwrap();
+        write(&mut second, &sample()).unwrap();
+        assert_eq!(Roster::read(&first), Roster::read(&second));
+        write(&mut second, &sample()[..3]).unwrap();
+        assert_ne!(Roster::read(&first), Roster::read(&second));
+        let mut shorter = [0u8; 56];
+        write(&mut shorter, &sample()).unwrap();
+        assert_ne!(Roster::read(&first), Roster::read(&shorter));
+        assert_eq!(Roster::read(&shorter).unwrap().capacity(), 5);
+    }
+
+    /// The capacity word reads back as the writer laid it, and a page with room for exactly the
+    /// count is accepted at both checks.
+    #[test]
+    fn the_capacity_word_reads_back() {
+        let mut page = [0u8; HEADER_BYTES + 4 * ENTRY_BYTES];
+        write(&mut page, &sample()).unwrap();
+        let roster = Roster::read(&page).unwrap();
+        assert_eq!(roster.capacity(), 4);
+        assert_eq!(roster.len(), roster.capacity());
+        assert_eq!(&page[12..16], &4u32.to_le_bytes());
+        assert!(fits(4, 4));
+        assert!(!fits(5, 4));
+        assert!(fits_count(4, 4));
+        assert!(!fits_count(5, 4));
+        assert!(fits(u32::MAX, usize::MAX));
+    }
+
+    /// `read`, `get` and `write` run at compile time, so a build can lay out and check a page it
+    /// embeds.
+    #[test]
+    fn a_page_is_laid_out_and_checked_at_compile_time() {
+        const PAGE: [u8; HEADER_BYTES + 2 * ENTRY_BYTES] = {
+            let mut page = [0xA5u8; HEADER_BYTES + 2 * ENTRY_BYTES];
+            let devices = [Device {
+                transport: TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS,
+                ordinal: 7,
+            }];
+            assert!(write(&mut page, &devices).is_ok());
+            page
+        };
+        const FIRST: Option<Device> = match Roster::read(&PAGE) {
+            Ok(roster) => roster.get(0),
+            Err(_) => None,
+        };
+        assert_eq!(
+            FIRST,
+            Some(Device {
+                transport: TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS,
+                ordinal: 7,
+            })
+        );
+        assert!(
+            PAGE[HEADER_BYTES + ENTRY_BYTES..]
+                .iter()
+                .all(|&byte| byte == 0)
+        );
+    }
+
     /// A page of exactly `HEADER_BYTES` is the smallest roster there is: room for the header,
     /// zero devices, and it must read back as that rather than being refused as short. A mutation run
     /// showed `read`'s length guard could rot from `<` to `<=` unnoticed because every test used a
@@ -778,7 +1087,7 @@ mod verification {
     /// when the page holds the header and the devices, and a page it accepted reads back with that
     /// many devices.
     #[kani::proof]
-    #[kani::unwind(9)]
+    #[kani::unwind(41)]
     fn write_is_total_on_any_page_length() {
         let devices: [Device; 3] = [
             Device {

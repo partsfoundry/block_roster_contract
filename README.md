@@ -43,7 +43,11 @@ one of `TRANSPORT_VIRTIO_MEMORY_MAPPED_IO` (0), `TRANSPORT_VIRTIO_PCI` (1) and
   larger than the capacity word. A page longer than its capacity word reads, since a reader may map
   more than the writer laid out. A reader never indexes past its own mapping.
 - `Device` sorts by transport and then by ordinal, so a sorted listing groups the devices by bus.
-  `Roster::devices` knows its length.
+  `Roster::devices` returns a `Devices` iterator that borrows the page, runs from both ends and
+  knows its length; a `for` loop over a roster walks the same devices. `Roster::capacity` is the
+  capacity word.
+- `write`, `Roster::read` and `Roster::get` are `const fn`, so a build can lay out and check a page
+  it embeds.
 - A number the reader does not know as a transport has no name (`Device::transport_name` returns
   `None`); the reader decides what to do with it.
 - `read` checks the header and nothing else. The ordinal and the transport of each entry are the
@@ -60,15 +64,21 @@ one of `TRANSPORT_VIRTIO_MEMORY_MAPPED_IO` (0), `TRANSPORT_VIRTIO_PCI` (1) and
 ```rust
 use block_roster_contract::{Device, Roster, TRANSPORT_VIRTIO_PCI};
 
-// The writer lays the roster into a page it owns.
-let mut page = [0u8; 4096];
-block_roster_contract::write(&mut page, &[Device { ordinal: 0, transport: TRANSPORT_VIRTIO_PCI }]).unwrap();
+fn main() -> Result<(), Box<dyn core::error::Error>> {
+    // The writer lays the roster into a page it owns.
+    let mut page = [0u8; 4096];
+    let devices = [Device { ordinal: 0, transport: TRANSPORT_VIRTIO_PCI }];
+    block_roster_contract::write(&mut page, &devices)?;
 
-// A reader holds the mapped page and borrows from it.
-let roster = Roster::read(&page).unwrap();
-assert_eq!(roster.len(), 1);
-assert_eq!(roster.get(0).unwrap().transport_name(), Some("virtio-pci"));
-assert_eq!(roster.count_by_transport(TRANSPORT_VIRTIO_PCI), 1);
+    // A reader holds the mapped page and borrows from it.
+    let roster = Roster::read(&page)?;
+    assert_eq!(roster.len(), 1);
+    for device in &roster {
+        assert_eq!(device.transport_name(), Some("virtio-pci"));
+    }
+    assert_eq!(roster.count_by_transport(TRANSPORT_VIRTIO_PCI), 1);
+    Ok(())
+}
 ```
 
 ## What is proven
@@ -134,20 +144,22 @@ The harness name is the part of the patch's file name after `verification.`. Eve
 harness red: the run ends with `VERIFICATION:- FAILED` and
 `Complete - 0 successfully verified harnesses, 1 failures, 1 total.`, and `git checkout -- src`
 reverts the patch. What the failed check says differs by patch, because Kani reports a failed
-`assert_eq!`, or an index out of bounds, as a placeholder message from inside the standard library:
+`assert_eq!`, or a split past the end of a slice, as a placeholder message from inside the standard
+library:
 
 - `verification.entry_capacity_fits_the_page_for_every_length.patch` fails on a check in this crate,
   `assertion failed: HEADER_BYTES + capacity * ENTRY_BYTES <= len`, which names `src/lib.rs`. Kani
   also lists `attempt to add with overflow` for the same harness.
 - The other four patches fail on a message that begins `This is a placeholder message`, and the
-  `File:` line below it names the standard library, not this crate. The `read_is_total_on_a_whole_page_with_any_header` and `write_is_total_on_any_page_length`
-  patches fail in `core::slice::index::slice_index_fail`, an out-of-bounds slice index. The
+  `File:` line below it names the standard library, not this crate. The
+  `read_is_total_on_a_whole_page_with_any_header` patch fails in `split_at`, and the
+  `write_is_total_on_any_page_length` patch in `split_at_mut`: each splits a slice past its end. The
   `write_then_read_returns_the_same_devices_in_order` patch fails in
   `core::panicking::assert_failed_inner`, the `assert_eq!` in the harness. The
   `read_is_total_and_every_counted_entry_is_gettable` patch lists both of those.
 
 Each patch's header says which assertion or index it breaks. A reader compares the kind of
-failure (an index out of bounds, or a failed `assert_eq!`) with that header, since the standard
+failure (a split past the end of a slice, or a failed `assert_eq!`) with that header, since the standard
 library's file and line say nothing about this crate.
 
 ## BUGS

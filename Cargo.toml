@@ -3,7 +3,7 @@ name = "block_roster_contract"
 version = "0.1.0-pre.4"
 edition = "2024"
 rust-version = "1.88"
-description = "The block-device roster page: which drives are attached, written once by the kernel and read by a program that was granted the mapping; no_std, proven with Kani"
+description = "The block-device roster page: which drives are attached, written once by one writer and read by a program that was granted the mapping; no_std, proven with Kani"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/partsfoundry/block_roster_contract"
 readme = "README.md"
@@ -24,7 +24,7 @@ include = [
 publish = false     # not published to crates.io; the maintainers decide any release
 
 # The block-device roster: the read-only page layout that answers "what drives are attached",
-# written once by the kernel and read by whichever program was granted the mapping. Pure logic,
+# written once by one writer and read by whichever program was granted the mapping. Pure logic,
 # host-tested, no_std, dependency-free, so the writer and the reader share ONE definition and cannot
 # drift.
 #

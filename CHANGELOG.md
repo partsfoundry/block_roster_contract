@@ -3,19 +3,36 @@
 Dates are UTC. One line per release, what changed and why, so a reader of the diff has the
 sentence beside it.
 
-## 0.1.0-pre.4
+## Unreleased
+
+- `Roster::devices` returns `Devices<'a>`, a named iterator that borrows the page and not the
+  `Roster`. It is `Clone`, double-ended, exact-size and fused, and `for` loops over a `Roster` and
+  over `&Roster` walk it.
+- `Roster` derives `PartialEq`, `Eq` and `Hash`, and its `Debug` form lists the capacity word and
+  the devices instead of the page's bytes. `ReadError` and `TooManyDevices` derive `Hash`.
+- `Roster::capacity` returns the capacity word that `read` checked.
+- `write`, `Roster::read` and `Roster::get` are `const fn`, so a build can lay out and check a page
+  it embeds.
+- `read` compares the count and capacity words with the page's room without converting them to
+  `usize` first, so no target with a 16-bit `usize` truncates them.
+- `write` and `Roster::read` document their refusals under `# Errors`; the crate page and `read`
+  carry examples, and every example uses `?`.
+- The documentation says "the writer" where it said "the kernel".
+- Each release heading carries its date.
+
+## 0.1.0-pre.4 (2026-11-28)
 
 - The writer now clears bytes past the last entry, so a reused buffer holds no stale entries:
   `write` sets every byte from the end of its last entry to the end of the page to zero. The proof
   that a written roster reads back as written starts from a page of any bytes and checks the
   cleared tail.
 
-## 0.1.0-pre.3
+## 0.1.0-pre.3 (2026-11-25)
 
 - `capacity_of(len)` is `entry_capacity(page_bytes)`, so the parameter carries its unit. The
   proof and its falsification patch take the new name.
 
-## 0.1.0-pre.2
+## 0.1.0-pre.2 (2026-11-16)
 
 - `Roster::read` returns `Result<Roster, ReadError>` instead of an `Option`, so a reader can tell a
   short mapping, a page of another kind and a broken writer apart.
@@ -34,7 +51,7 @@ sentence beside it.
 - The package carries the crate, its falsification patches, the README, this file and the
   licenses, and none of the repository's workflows or settings.
 
-## 0.1.0-pre.1
+## 0.1.0-pre.1 (2026-11-11)
 
 - First version. The page's identity is `INTERFACE_ID` 5, `VERSION` 1 and the magic `blkrosv1`,
   whose digits are the version.

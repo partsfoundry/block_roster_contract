@@ -3,7 +3,7 @@ Falsifies `block_roster_contract::write_then_read_returns_the_same_devices_in_or
 The defect: `write` stores each device's ordinal in the transport half of its
 entry, so the transport is lost and read back as the ordinal. The page still has
 the right magic, count and capacity, so every header check and every test that
-compares only counts passes; the kernel would publish a roster whose drives all
+compares only counts passes; the writer would publish a roster whose drives all
 sit on the wrong bus.
 
 Expected to fail: `assert_eq!(roster.get(i), Some(devices[i]))`, on any list whose
@@ -13,12 +13,12 @@ ordinal differs from its transport.
 diff --git a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -185,7 +185,7 @@
-     for (index, device) in devices.iter().enumerate() {
+@@ -204,7 +204,7 @@ pub const fn write(page: &mut [u8], devices: &[Device]) -> Result<(), TooManyDev
+     while index < devices.len() {
          let at = HEADER_BYTES + index * ENTRY_BYTES;
-         page[at..at + 4].copy_from_slice(&device.ordinal.to_le_bytes());
--        page[at + 4..at + 8].copy_from_slice(&device.transport.to_le_bytes());
-+        page[at + 4..at + 8].copy_from_slice(&device.ordinal.to_le_bytes());
+         store(page, at, &devices[index].ordinal.to_le_bytes());
+-        store(page, at + 4, &devices[index].transport.to_le_bytes());
++        store(page, at + 4, &devices[index].ordinal.to_le_bytes());
+         index += 1;
      }
-     page[HEADER_BYTES + devices.len() * ENTRY_BYTES..].fill(0);
-     Ok(())
+     let mut at = HEADER_BYTES + devices.len() * ENTRY_BYTES;
