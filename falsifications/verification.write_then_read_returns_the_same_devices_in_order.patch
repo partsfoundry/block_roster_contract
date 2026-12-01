@@ -11,13 +11,14 @@ ordinal differs from its transport.
 
 
 diff --git a/src/lib.rs b/src/lib.rs
+index fd31186..b831f22 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -204,7 +204,7 @@ pub const fn write(page: &mut [u8], devices: &[Device]) -> Result<(), TooManyDev
+@@ -319,7 +319,7 @@ pub const fn write(page: &mut [u8], devices: &[Device]) -> Result<(), WriteError
      while index < devices.len() {
          let at = HEADER_BYTES + index * ENTRY_BYTES;
          store(page, at, &devices[index].ordinal.to_le_bytes());
--        store(page, at + 4, &devices[index].transport.to_le_bytes());
+-        store(page, at + 4, &devices[index].transport.0.to_le_bytes());
 +        store(page, at + 4, &devices[index].ordinal.to_le_bytes());
          index += 1;
      }

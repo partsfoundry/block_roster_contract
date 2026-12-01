@@ -5,7 +5,9 @@
 
 #![no_main]
 
-use block_roster_contract::{Device, ENTRY_BYTES, HEADER_BYTES, Roster, entry_capacity, write};
+use block_roster_contract::{
+    Device, ENTRY_BYTES, HEADER_BYTES, Roster, Transport, entry_capacity, write,
+};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -16,9 +18,11 @@ fuzz_target!(|data: &[u8]| {
     let (chunks, _) = rest.as_chunks::<ENTRY_BYTES>();
     let devices: Vec<Device> = chunks
         .iter()
-        .map(|chunk| Device {
-            ordinal: u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
-            transport: u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]),
+        .map(|chunk| {
+            Device::new(
+                Transport::new(u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]])),
+                u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+            )
         })
         .collect();
 

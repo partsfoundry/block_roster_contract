@@ -5,4 +5,4 @@
 
 # The Kani proofs in `mod verification` are excluded in .cargo/mutants.toml, which says why.
 
-src/lib.rs:134 # `<=` differs only at a page of exactly HEADER_BYTES, where both branches give 0 entries
+src/lib.rs:250 # `<=` differs only at a page of exactly HEADER_BYTES, where both branches give 0 entries

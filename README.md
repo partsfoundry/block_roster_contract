@@ -24,14 +24,15 @@ The page is little-endian:
 
 | bytes | field |
 |---|---|
-| `0..8` | `MAGIC`, the ASCII text `blkrosv1` read as a little-endian `u64` |
+| `0..8` | `MAGIC`, the bytes `blkrosv1` |
 | `8..12` | count: how many entries follow |
 | `12..16` | capacity: how many entries this page has room for; the reader refuses a count past it |
 | `16..` | entries, `ENTRY_BYTES` (8) each |
 
-An entry is a `u32` ordinal (which device of this transport, counting from 0) and a `u32` transport,
-one of `TRANSPORT_VIRTIO_MEMORY_MAPPED_IO` (0), `TRANSPORT_VIRTIO_PCI` (1) and
-`TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS` (2).
+An entry is a `u32` ordinal (which device of this transport, counting from 0) and a `u32` transport
+number. The type `Transport` wraps that number, and its kinds are
+`Transport::VIRTUAL_IO_MEMORY_MAPPED_IO` (0), `Transport::VIRTUAL_IO_PCI` (1) and
+`Transport::NON_VOLATILE_MEMORY_EXPRESS` (2).
 
 - The roster carries no capacity in bytes. Ask the device for its size.
 - `write` refuses with a `WriteError`, and leaves the page untouched, when the page cannot hold
@@ -39,45 +40,50 @@ one of `TRANSPORT_VIRTIO_MEMORY_MAPPED_IO` (0), `TRANSPORT_VIRTIO_PCI` (1) and
   all, and `TooManyDevices` for more devices than the page has room for, with both numbers.
 - `Roster::read` refuses a page with a `ReadError` that names the refusal. It is `TooShort` when
   the page is shorter than the header, and `NotARoster` when the magic is wrong (a zeroed frame is
-  not an empty roster). It is `CountBeyondPage` when the count runs past what the page holds,
+  not an empty roster). It is `OtherVersion` when the magic differs only in its version digit, a
+  roster of another layout. It is `CountBeyondPage` when the count runs past what the page holds,
   `CapacityBeyondPage` when the capacity word does, and `CountBeyondCapacity` when the count is
   larger than the capacity word. A page longer than its capacity word reads, since a reader may map
   more than the writer laid out. A reader never indexes past its own mapping.
+- `Device::new(transport, ordinal)` builds a `Device`, and `transport()` and `ordinal()` read
+  it back; its fields are private.
 - `Device` sorts by transport and then by ordinal, so a sorted listing groups the devices by bus.
   `Roster::devices` returns a `Devices` iterator that borrows the page, runs from both ends and
   knows its length; a `for` loop over a roster walks the same devices. `Roster::capacity` is the
   capacity word.
 - `write`, `Roster::read` and `Roster::get` are `const fn`, so a build can lay out and check a page
   it embeds.
-- A number the reader does not know as a transport has no name (`Device::transport_name` returns
-  `None`); the reader decides what to do with it.
+- A number the reader does not know as a transport is still a `Transport`, with no name
+  (`Transport::name` returns `None`, and `Display` prints the number); the reader decides what to
+  do with it.
 - `read` checks the header and nothing else. The ordinal and the transport of each entry are the
   writer's numbers: a reader that indexes a table of its own by ordinal bounds the index itself.
   The page is a snapshot of the moment the writer laid it out, and it says nothing of a device
   attached later.
-- The identity is `INTERFACE_ID` 5, `VERSION` 1 and the magic `blkrosv1`. `INTERFACE_ID` names
-  this interface when a program declares which interfaces it links, and it stays 5 for good. The
-  version changes only with the layout, and it is also the digits of the magic. A layout break
-  bumps both in one change, never the id, and an old reader then refuses the page.
+- The identity is `INTERFACE_ID` 5, `VERSION` 1.0 (`1 << 16`) and the magic `blkrosv1`.
+  `INTERFACE_ID` names this interface when a program declares which interfaces it links, and it
+  stays 5 for good. The version changes only with the layout, and its breaking part is also the
+  last digit of the magic. A layout break raises both in one change, never the id, and an old
+  reader then refuses the page as `OtherVersion`.
 
 ## EXAMPLES
 
 ```rust
-use block_roster_contract::{Device, Roster, TRANSPORT_VIRTIO_PCI};
+use block_roster_contract::{Device, Roster, Transport};
 
 fn main() -> Result<(), Box<dyn core::error::Error>> {
     // The writer lays the roster into a page it owns.
     let mut page = [0u8; 4096];
-    let devices = [Device { ordinal: 0, transport: TRANSPORT_VIRTIO_PCI }];
+    let devices = [Device::new(Transport::VIRTUAL_IO_PCI, 0)];
     block_roster_contract::write(&mut page, &devices)?;
 
     // A reader holds the mapped page and borrows from it.
     let roster = Roster::read(&page)?;
     assert_eq!(roster.len(), 1);
     for device in &roster {
-        assert_eq!(device.transport_name(), Some("virtio-pci"));
+        assert_eq!(device.transport().name(), Some("virtio-pci"));
     }
-    assert_eq!(roster.count_by_transport(TRANSPORT_VIRTIO_PCI), 1);
+    assert_eq!(roster.count_by_transport(Transport::VIRTUAL_IO_PCI), 1);
     Ok(())
 }
 ```
