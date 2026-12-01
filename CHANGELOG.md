@@ -5,11 +5,15 @@ sentence beside it.
 
 ## Unreleased
 
+- `write` returns `Result<(), WriteError>`. `WriteError` is a `#[non_exhaustive]` enum with one
+  variant per cause: `PageShorterThanHeader`, and `TooManyDevices { count, capacity }`, which
+  carries how many devices the caller passed and how many the page has room for. The unit struct
+  `TooManyDevices` is gone.
 - `Roster::devices` returns `Devices<'a>`, a named iterator that borrows the page and not the
   `Roster`. It is `Clone`, double-ended, exact-size and fused, and `for` loops over a `Roster` and
   over `&Roster` walk it.
 - `Roster` derives `PartialEq`, `Eq` and `Hash`, and its `Debug` form lists the capacity word and
-  the devices instead of the page's bytes. `ReadError` and `TooManyDevices` derive `Hash`.
+  the devices instead of the page's bytes. `ReadError` derives `Hash`.
 - `Roster::capacity` returns the capacity word that `read` checked.
 - `write`, `Roster::read` and `Roster::get` are `const fn`, so a build can lay out and check a page
   it embeds.

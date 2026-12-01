@@ -12,12 +12,12 @@ stores, on any page of 0 to 15 bytes with no devices.
 diff --git a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -182,9 +182,6 @@ pub const fn entry_capacity(page_bytes: usize) -> usize {
+@@ -207,9 +207,6 @@ pub const fn entry_capacity(page_bytes: usize) -> usize {
  /// # }
  /// ```
- pub const fn write(page: &mut [u8], devices: &[Device]) -> Result<(), TooManyDevices> {
+ pub const fn write(page: &mut [u8], devices: &[Device]) -> Result<(), WriteError> {
 -    if page.len() < HEADER_BYTES {
--        return Err(TooManyDevices);
+-        return Err(WriteError::PageShorterThanHeader);
 -    }
      let room = entry_capacity(page.len());
      let capacity = if fits(u32::MAX, room) {

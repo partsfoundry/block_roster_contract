@@ -34,8 +34,9 @@ one of `TRANSPORT_VIRTIO_MEMORY_MAPPED_IO` (0), `TRANSPORT_VIRTIO_PCI` (1) and
 `TRANSPORT_NON_VOLATILE_MEMORY_EXPRESS` (2).
 
 - The roster carries no capacity in bytes. Ask the device for its size.
-- `write` refuses with `TooManyDevices`, and leaves the page untouched, when the page cannot hold
-  the header and the devices; a page shorter than the header holds no roster at all.
+- `write` refuses with a `WriteError`, and leaves the page untouched, when the page cannot hold
+  the header and the devices. It is `PageShorterThanHeader` for a page that holds no roster at
+  all, and `TooManyDevices` for more devices than the page has room for, with both numbers.
 - `Roster::read` refuses a page with a `ReadError` that names the refusal. It is `TooShort` when
   the page is shorter than the header, and `NotARoster` when the magic is wrong (a zeroed frame is
   not an empty roster). It is `CountBeyondPage` when the count runs past what the page holds,
