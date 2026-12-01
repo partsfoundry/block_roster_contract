@@ -3,22 +3,22 @@ Falsifies `block_roster_contract::write_is_total_on_any_page_length`.
 The defect: `write` drops its check that the page holds the header, the guard a
 writer forgets when it reasons that an empty device list always fits. With no
 devices the capacity check still passes (zero fit in a capacity of zero), and
-the header stores then slice past the end of a page shorter than 16 bytes.
+the header stores then split a page shorter than 16 bytes past its end.
 
-Expected to fail: an out-of-bounds slice index in `write`'s header stores, on
-any page of 0 to 15 bytes with no devices.
+Expected to fail: a `split_at_mut` past the page's end in `write`'s header
+stores, on any page of 0 to 15 bytes with no devices.
 
 
 diff --git a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -166,9 +166,6 @@
- /// assert_eq!(roster.get(2).unwrap().transport_name(), Some("nvme"));
+@@ -182,9 +182,6 @@ pub const fn entry_capacity(page_bytes: usize) -> usize {
+ /// # }
  /// ```
- pub fn write(page: &mut [u8], devices: &[Device]) -> Result<(), TooManyDevices> {
+ pub const fn write(page: &mut [u8], devices: &[Device]) -> Result<(), TooManyDevices> {
 -    if page.len() < HEADER_BYTES {
 -        return Err(TooManyDevices);
 -    }
-     let capacity = u32::try_from(entry_capacity(page.len())).unwrap_or(u32::MAX);
-     let Ok(count) = u32::try_from(devices.len()) else {
-         return Err(TooManyDevices);
+     let room = entry_capacity(page.len());
+     let capacity = if fits(u32::MAX, room) {
+         u32::MAX
