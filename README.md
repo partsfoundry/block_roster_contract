@@ -5,6 +5,9 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/partsfoundry/block_roster_contract#license)
 [![minimum Rust version](https://img.shields.io/badge/rust-1.88%2B-blue.svg)](https://github.com/partsfoundry/block_roster_contract/blob/main/Cargo.toml)
 
+> This crate moved to the module `moho_abi::block_roster` in [nifeos/moho_abi](https://github.com/nifeos/moho_abi).
+> This repository is archived, and no change lands here.
+
 The page that answers "what block devices are attached": a small, fixed-width, pointer-free layout
 that one party writes once, at wiring time, and that other programs then map read-only and read.
 `no_std`, no dependencies. The writer and the readers share this one definition, so they cannot
