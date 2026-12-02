@@ -1,5 +1,8 @@
 # block_roster_contract
 
+> This crate moved to the module `moho_abi::block_roster` in [nifeos/moho_abi](https://github.com/nifeos/moho_abi).
+> This repository is archived, and no change lands here.
+
 [![check](https://github.com/partsfoundry/block_roster_contract/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/partsfoundry/block_roster_contract/actions/workflows/ci.yml?query=branch%3Amain)
 [![proofs](https://github.com/partsfoundry/block_roster_contract/actions/workflows/proofs.yml/badge.svg?branch=main)](https://github.com/partsfoundry/block_roster_contract/actions/workflows/proofs.yml?query=branch%3Amain)
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/partsfoundry/block_roster_contract#license)
